@@ -1,16 +1,20 @@
 [project]
 name = "idea-redux"
 version = "0.1.0"
-description = "Add your description here"
+description = "Desktop software for IDEA spectrometer experiments in photosynthesis research"
 readme = "README.md"
 authors = [
     { name = "templj", email = "templejo1@gmail.com" }
 ]
 requires-python = ">=3.13"
-dependencies = []
+dependencies = [
+    "numpy>=2.1,<3",
+    "pyqtgraph>=0.13.7,<1",
+    "pyside6-essentials>=6.8,<7",
+]
 
 [project.scripts]
-idea-redux = "idea_redux:main"
+idea-redux = "idea_redux.app:main"
 
 [build-system]
 requires = ["uv_build>=0.14.0,<0.15.0"]
