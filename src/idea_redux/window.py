@@ -1,20 +1,29 @@
-"""Desktop workspace for previewing and playing a simulated measurement."""
+"""Desktop workspace for recorded and simulated measurements."""
 
-from PySide6.QtCore import QElapsedTimer, QPointF, QTimer, Qt
+from pathlib import Path
+
+from PySide6.QtCore import QElapsedTimer, QPointF, QSignalBlocker, QTimer, Qt
+from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
+    QComboBox,
+    QFileDialog,
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMessageBox,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 import pyqtgraph as pg
 
 from .demo import DURATION_S, RATE_HZ, example_signals
+from .legacy import Trace, load_traces
 
 SAMPLE = "#007f79"
 REFERENCE = "#cc691b"
+DELTA = "#7053af"
 
 STYLE = """
 QWidget { color: #183149; font-size: 14px; }
@@ -32,6 +41,12 @@ QPushButton:hover { background: #e6eef2; }
 QPushButton:pressed { background: #d6e3e9; }
 QPushButton#play { color: white; background: #007972; border-color: #007972; }
 QPushButton#play:hover { background: #00645f; }
+QPushButton#open { color: white; background: #24465b; border-color: #527083; }
+QPushButton#open:hover { background: #365c71; }
+QComboBox { background: white; border: 1px solid #cbd7df; border-radius: 6px;
+            padding: 8px; min-width: 90px; }
+QComboBox QAbstractItemView { background: white; selection-background-color: #007972;
+                              selection-color: white; }
 QPushButton:focus { border-color: #469cdb; }
 QPushButton:disabled { color: #8696a4; background: #edf1f4; }
 """
@@ -44,7 +59,7 @@ class MainWindow(QMainWindow):
         self.resize(1000, 640)
         self.setMinimumSize(720, 460)
         self.setStyleSheet(STYLE)
-        self.time, self.sample, self.reference = example_signals()
+        self.traces: list[Trace] = []
         self.clock = QElapsedTimer()
         self.timer = QTimer(self)
         self.timer.setInterval(33)
@@ -61,7 +76,12 @@ class MainWindow(QMainWindow):
         bar.setContentsMargins(24, 14, 24, 14)
         bar.addWidget(QLabel("IDEA Redux", objectName="brand"))
         bar.addStretch()
-        bar.addWidget(QLabel("Simulation mode", objectName="mode"))
+        self.mode = QLabel(objectName="mode")
+        bar.addWidget(self.mode)
+        self.open_button = QPushButton("Open .dat…", objectName="open")
+        self.open_button.setShortcut(QKeySequence.StandardKey.Open)
+        self.open_button.clicked.connect(self.choose_file)
+        bar.addWidget(self.open_button)
         layout.addWidget(header)
 
         body = QVBoxLayout()
@@ -72,11 +92,25 @@ class MainWindow(QMainWindow):
         body.addLayout(controls)
         heading = QVBoxLayout()
         heading.setSpacing(3)
-        heading.addWidget(QLabel("Detector signals", objectName="title"))
+        self.title = QLabel(objectName="title")
+        self.title.setTextFormat(Qt.TextFormat.PlainText)
+        self.title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        heading.addWidget(self.title)
         self.status = QLabel(objectName="detail")
         heading.addWidget(self.status)
-        controls.addLayout(heading)
-        controls.addStretch()
+        controls.addLayout(heading, 1)
+        self.light = QComboBox()
+        self.light.setAccessibleName("Measuring light")
+        self.light.currentIndexChanged.connect(self._show_trace)
+        controls.addWidget(self.light)
+        self.signal = QComboBox()
+        self.signal.addItems(["Both voltages", "Sample", "Reference", "Stored delta"])
+        self.signal.setAccessibleName("Signal to plot")
+        self.signal.currentIndexChanged.connect(self._show_trace)
+        controls.addWidget(self.signal)
+        self.back = QPushButton("Simulation")
+        self.back.clicked.connect(self.reset)
+        controls.addWidget(self.back)
         self.reset_button = QPushButton("Reset")
         self.reset_button.clicked.connect(self.reset)
         controls.addWidget(self.reset_button)
@@ -109,21 +143,100 @@ class MainWindow(QMainWindow):
         self.plot.showGrid(x=True, y=True, alpha=0.22)
         self.sample_line = self.plot.plot(pen=pg.mkPen(SAMPLE, width=2), antialias=True)
         self.reference_line = self.plot.plot(pen=pg.mkPen(REFERENCE, width=2), antialias=True)
+        self.delta_line = self.plot.plot(pen=pg.mkPen(DELTA, width=2), antialias=True)
         self.cursor = pg.InfiniteLine(angle=90, pen=pg.mkPen("#758899", style=Qt.PenStyle.DashLine))
         self.plot.addItem(self.cursor, ignoreBounds=True)
         self.plot.scene().sigMouseMoved.connect(self._inspect)
         footer = QHBoxLayout()
-        footer.addWidget(QLabel("Hover while paused to inspect   ·   Scroll to zoom   ·   Drag to pan", objectName="detail"))
+        footer.addWidget(QLabel("Hover to inspect   ·   Scroll to zoom   ·   Drag to pan", objectName="detail"))
         footer.addStretch()
-        footer.addWidget(QLabel("Simulated data only", objectName="detail"))
+        self.source = QLabel(objectName="detail")
+        footer.addWidget(self.source)
         body.addLayout(footer)
         self.reset()
 
+    def choose_file(self) -> None:
+        name, _ = QFileDialog.getOpenFileName(
+            self, "Open IDEA Spec recording", "", "IDEA Spec recordings (*.dat *.DAT)"
+        )
+        if name:
+            self.open_recording(Path(name))
+
+    def open_recording(self, path: Path) -> None:
+        try:
+            traces = load_traces(path)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Cannot open recording", f"{path.name}\n\n{exc}")
+            return
+
+        self.timer.stop()
+        self.traces = traces
+        self._set_recording_mode(True)
+        self.title.setText(path.name)
+        self.title.setToolTip(str(path))
+        with QSignalBlocker(self.light), QSignalBlocker(self.signal):
+            self.light.clear()
+            self.signal.setCurrentIndex(0)
+            self.light.addItems([f"Light {i + 1}" for i in range(len(traces))])
+        self.light.setEnabled(len(traces) > 1)
+        self._show_trace()
+
+    def _set_recording_mode(self, recording: bool) -> None:
+        for widget in (self.light, self.signal, self.back):
+            widget.setVisible(recording)
+        self.play_button.setVisible(not recording)
+        self.reset_button.setVisible(not recording)
+        self.mode.setText("Recording" if recording else "Simulation mode")
+        self.source.setText("Read-only recording" if recording else "Simulated data only")
+
+    def _show_trace(self) -> None:
+        if not self.traces or self.light.currentIndex() < 0:
+            return
+        trace = self.traces[self.light.currentIndex()]
+        self.time = trace.time
+        self.index = len(self.time) - 1
+        self.status.setText(
+            f"{len(self.time):,} points   ·   {self.time[0]:g} – {self.time[-1]:g} s"
+        )
+        selection = self.signal.currentText()
+        if selection == "Stored delta":
+            self.plot.setLabel("left", "Stored delta", units="")
+        else:
+            self.plot.setLabel("left", "Voltage", units="V")
+        self.channels = []
+        for line, label, color, values, unit in (
+            (self.sample_line, "Sample", SAMPLE, trace.sample, " V"),
+            (self.reference_line, "Reference", REFERENCE, trace.reference, " V"),
+            (self.delta_line, "Stored delta", DELTA, trace.delta, ""),
+        ):
+            if selection == label or (selection == "Both voltages" and line is not self.delta_line):
+                line.setData(trace.time, values)
+                self.channels.append((label, color, values, unit))
+            else:
+                line.clear()
+        self._read_values(self.index)
+        self.fit_view()
+
     def fit_view(self) -> None:
-        self.plot.setRange(xRange=(0, DURATION_S), yRange=(0.1, 1.0), padding=0)
+        self.cursor.hide()
+        if self.traces:
+            self.plot.autoRange(padding=0.05)
+        else:
+            self.plot.setRange(xRange=(0, DURATION_S), yRange=(0.1, 1.0), padding=0)
 
     def reset(self) -> None:
         self.timer.stop()
+        self.traces = []
+        self._set_recording_mode(False)
+        self.title.setText("Detector signals")
+        self.title.setToolTip("")
+        self.plot.setLabel("left", "Voltage", units="V")
+        self.delta_line.clear()
+        self.time, self.sample, self.reference = example_signals()
+        self.channels = [
+            ("Sample", SAMPLE, self.sample, " V"),
+            ("Reference", REFERENCE, self.reference, " V"),
+        ]
         self.fit_view()
         self._display(len(self.time) - 1, "Preview")
         self.play_button.setText("Run simulation")
@@ -171,8 +284,11 @@ class MainWindow(QMainWindow):
         if self.timer.isActive():
             return
         view = self.plot.getViewBox()
-        index = round(view.mapSceneToView(position).x() * RATE_HZ)
-        if view.sceneBoundingRect().contains(position) and 0 <= index <= self.index:
+        time = view.mapSceneToView(position).x()
+        if view.sceneBoundingRect().contains(position) and self.time[0] <= time <= self.time[self.index]:
+            index = int(self.time.searchsorted(time))
+            if index and time - self.time[index - 1] < self.time[index] - time:
+                index -= 1
             self.cursor.setPos(self.time[index])
             self.cursor.show()
             self._read_values(index)
@@ -181,8 +297,10 @@ class MainWindow(QMainWindow):
             self._read_values(self.index)
 
     def _read_values(self, index: int) -> None:
-        self.readout.setText(
-            f'<b style="color:{SAMPLE}">● Sample</b> &nbsp;{self.sample[index]:.3f} V'
-            f' &nbsp;&nbsp;&nbsp; <b style="color:{REFERENCE}">● Reference</b> &nbsp;{self.reference[index]:.3f} V'
-            f' &nbsp;&nbsp;&nbsp; {self.time[index]:.2f} s'
-        )
+        precision = ".6g" if self.traces else ".3f"
+        labels = [
+            f'<b style="color:{color}">● {label}</b> &nbsp;{values[index]:{precision}}{unit}'
+            for label, color, values, unit in self.channels
+        ]
+        labels.append(f"{self.time[index]:.7g} s")
+        self.readout.setText(" &nbsp;&nbsp;&nbsp; ".join(labels))

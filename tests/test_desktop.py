@@ -3,15 +3,21 @@
 import os
 import unittest
 from importlib.metadata import distribution
-from unittest.mock import Mock
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import QPointF
 from PySide6.QtWidgets import QApplication
 
 from idea_redux.app import main
 from idea_redux.demo import DURATION_S, RATE_HZ
 from idea_redux.window import MainWindow
+
+
+ARCHIVE = Path(__file__).resolve().parents[1] / "legacy" / "IDEASpec_05_07_2019_AK" / "bin"
 
 
 class DesktopTests(unittest.TestCase):
@@ -58,3 +64,46 @@ class DesktopTests(unittest.TestCase):
         window.reset_button.click()
         self.assertFalse(window.timer.isActive())
         self.assertEqual(window.index, DURATION_S * RATE_HZ)
+
+    def test_open_measurement_and_return_to_demo(self):
+        window = self.window
+        window.play_button.click()
+        path = ARCHIVE / "10000001.dat"
+        with patch("idea_redux.window.QFileDialog.getOpenFileName", return_value=(str(path), "")):
+            window.open_button.click()
+        self.assertFalse(window.timer.isActive())
+        self.assertTrue(window.play_button.isHidden())
+        self.assertEqual(window.light.count(), 3)
+        window.light.setCurrentIndex(1)
+        times, values = window.sample_line.getData()
+        self.assertEqual(times[0], 0.002217)
+        self.assertEqual(values[0], -1.015167)
+        window.signal.setCurrentText("Stored delta")
+        self.assertIsNone(window.sample_line.getData()[0])
+        self.assertEqual(window.delta_line.getData()[1][0], 0.000513607370907504)
+        window.back.click()
+        self.assertTrue(window.play_button.isVisible())
+        self.assertEqual(window.time[-1], DURATION_S)
+        self.assertIsNone(window.delta_line.getData()[0])
+
+    def test_invalid_file_preserves_current_recording(self):
+        window = self.window
+        window.open_recording(ARCHIVE / "0004.dat")
+        self.assertFalse(window.light.isEnabled())
+        with patch("idea_redux.window.QMessageBox.warning") as warning:
+            window.open_recording(ARCHIVE / "rootdata" / "wheel_position.dat")
+            warning.assert_called_once()
+        self.assertEqual(window.title.text(), "0004.dat")
+        self.assertEqual(window.index, 299)
+
+    def test_inspect_nonuniform_times(self):
+        window = self.window
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "irregular.dat"
+            path.write_text("0.1\t1\t2\t3\n0.17\t4\t5\t6\n0.9\t7\t8\t9\n")
+            window.open_recording(path)
+        self.app.processEvents()
+        position = window.plot.getViewBox().mapViewToScene(QPointF(0.21, 4))
+        window._inspect(position)
+        self.assertAlmostEqual(window.cursor.value(), 0.17)
+        self.assertIn("0.17 s", window.readout.text())
