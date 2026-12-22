@@ -124,3 +124,31 @@ class DesktopTests(unittest.TestCase):
         self.assertIn("m_intensity(0, 200, 0, 0, 0, 0)", listing.toPlainText())
         dialog.close()
         self.assertEqual(window.title.text(), "0004.dat")
+
+    def test_monitor_retries_partial_recording_and_pauses(self):
+        from concurrent.futures import wait
+        from idea_redux.replay import ExportReader
+        from idea_redux.run_view import RunView
+        from idea_redux.scripting.legacy import load_script
+        from idea_redux.simulator import simulate
+
+        plan = load_script(ARCHIVE / "_notes.txt")
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            reader = ExportReader(folder, simulate(plan))
+            view = RunView(reader, True, self.window)
+            self.addCleanup(view.close)
+            view.show()
+            wait([view.pending], timeout=2)
+            view.advance()
+            self.assertIn("Waiting", view.status.text())
+            (folder / "run_0001_0001.dat.json").write_text("{")
+            view.advance()
+            wait([view.pending], timeout=2)
+            view.advance()
+            self.assertTrue(view.timer.isActive())
+            self.assertEqual(reader.frames, [])
+            view.play.click()
+            view.advance()
+            self.assertIsNone(view.pending)
+            self.assertFalse(view.timer.isActive())

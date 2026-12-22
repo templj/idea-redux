@@ -59,3 +59,22 @@ The command prints JSON. It predicts trace numbering, acquisition order, light s
 The verifier also compares recorded channels between JSON and DAT and reprocesses unsmoothed, reference-off `delta_a` from recorded voltages. When the script writes JSON before `delta_a`, only the final DAT contains the updated calculation. A successful exit covers replay and consistency checks. Inspect configured timing matches and first-to-last start times separately.
 
 This is an offline diagnostic for sequential runs. The virtual clock counts explicit waits and trace acquisition, excluding device setup, automatic gain, processing and file I/O. It does not predict optical signals or provide hardware timing guarantees. Pre-pulse and xenon timing are unsupported.
+
+## Replay or follow a spectrometer run
+
+The original IDEA Spec application still controls the instrument. Redux can display its completed acquisitions from a local folder or a mounted share. It never connects to a board, changes outputs or stops an experiment.
+
+1. Run `uv run idea-redux`, choose **Preview script…** and select the script used for acquisition.
+2. Choose **Replay folder…** for a saved run or **Monitor folder…** to follow incoming exports. Select a dedicated directory for one run, using a fresh empty directory for a new experiment. Existing files in the selected folder are processed from the beginning.
+3. For monitoring, run the same script in the original software with output directed to that directory. Each measurement needs sequential saving, primary and auxiliary DAT files and a JSON sidecar. The monitor retries missing, incomplete or mismatched acquisitions in order. If it stays on one acquisition, check the displayed error and confirm the folder, script and export settings.
+4. Select the light and primary or auxiliary channel. Pause to review earlier acquisitions. Stopping the monitor affects only the display. Use the original instrument controls to stop acquisition.
+
+Replay skips gaps between acquisitions. The speed setting controls the target playback rate, with Maximum showing each complete trace as it loads. The plots use saved voltages and stored delta values. Relative sample times are reconstructed from the protocol and recorded pulse widths because sequential DAT timestamps can repeat after rounding.
+
+This first integration supports the same sequential experiments as the verifier, including its reference-off delta calculation and timing limitations. It displays data after each file set is available, without streaming individual samples from the DAQ.
+
+## Identify the instrument hardware
+
+Run `uv run python -m idea_redux.hardware` on the computer with the USB devices attached. On a Windows instrument PC with Python 3.10+ you can also copy just `src/idea_redux/hardware.py` and run `py hardware.py` without installing Redux.
+
+The report lists USB names and vendor/product IDs via Windows PowerShell, macOS ioreg or Linux sysfs. It does not open a device or verify FPGA programming, driver compatibility or channel wiring. Check the full MCC 1608 suffix and the acquisition board assignment in InstaCal. The legacy software uses board 0 for acquisition and mentions a separate 1608FS on board 1 for monochromator control. The timing board is a Digilent Nexys2 running ChrisBlaster.

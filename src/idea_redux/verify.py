@@ -53,7 +53,7 @@ def matches_time_map(start, times, recorded):
     return False
 
 
-def compare(run: Acquisition, path: Path, data: dict) -> dict:
+def compare(run: Acquisition, path: Path, data: dict, *, include_arrays=False) -> dict:
     m = run.measurement
     checks = {}
     expected = {
@@ -130,6 +130,7 @@ def compare(run: Acquisition, path: Path, data: dict) -> dict:
         if not delta_error <= 1e-6:
             checks["delta_a"] = delta_error
     return dict(
+        **({"primary": primary, "auxiliary": aux} if include_arrays else {}),
         file=stem,
         protocol=m.protocol,
         trace=m.trace,

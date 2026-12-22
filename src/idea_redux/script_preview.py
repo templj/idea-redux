@@ -1,11 +1,15 @@
 """Read-only experiment preview. This view has no instrument connections."""
 
+from pathlib import Path
+
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QHeaderView,
+    QFileDialog,
+    QMessageBox,
     QLabel,
     QPlainTextEdit,
     QTableWidget,
@@ -16,6 +20,9 @@ from PySide6.QtWidgets import (
 )
 
 from .experiment import Experiment
+from .replay import ExportReader
+from .run_view import RunView
+from .simulator import simulate
 
 
 class ScriptPreview(QDialog):
@@ -55,13 +62,24 @@ class ScriptPreview(QDialog):
         layout.addWidget(tabs, 1)
 
         if measurements:
-            headers = ["Protocol", "Trace", "Light IDs", "Loops", "Pulses per loop", "Save mode"]
+            headers = [
+                "Protocol",
+                "Trace",
+                "Light IDs",
+                "Loops",
+                "Pulses per loop",
+                "Save mode",
+            ]
             table = QTableWidget(len(measurements), len(headers))
             table.setHorizontalHeaderLabels(headers)
             table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
             table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-            table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-            table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Interactive)
+            table.horizontalHeader().setSectionResizeMode(
+                QHeaderView.ResizeMode.Stretch
+            )
+            table.horizontalHeader().setSectionResizeMode(
+                4, QHeaderView.ResizeMode.Interactive
+            )
             table.setColumnWidth(4, 200)
             for row, measurement in enumerate(measurements):
                 values = (
@@ -91,4 +109,25 @@ class ScriptPreview(QDialog):
         tabs.addTab(listing, "Expanded steps")
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         buttons.rejected.connect(self.reject)
+        if measurements:
+            for title, follow in [("Replay folder…", False), ("Monitor folder…", True)]:
+                button = buttons.addButton(
+                    title, QDialogButtonBox.ButtonRole.ActionRole
+                )
+                button.clicked.connect(
+                    lambda checked=False, live=follow: self.open_run(plan, live)
+                )
         layout.addWidget(buttons)
+
+    def open_run(self, plan, follow):
+        folder = QFileDialog.getExistingDirectory(
+            self, "Choose a single experiment output folder"
+        )
+        if not folder:
+            return
+        try:
+            reader = ExportReader(Path(folder), simulate(plan))
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot load experiment", str(exc))
+            return
+        RunView(reader, follow, self).open()

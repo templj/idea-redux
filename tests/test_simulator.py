@@ -6,6 +6,7 @@ from unittest import TestCase
 import numpy as np
 
 from idea_redux.scripting.legacy import parse_script
+from idea_redux.replay import ExportReader
 from idea_redux.simulator import simulate
 from idea_redux.verify import delta_a, matches_time_map, verify
 
@@ -97,6 +98,15 @@ class SimulationTests(TestCase):
             sidecar = primary.with_suffix(".dat.json")
             sidecar.write_text(json.dumps(meta))
             self.assertEqual(verify(script, folder)["results"][0]["errors"], {})
+            reader = ExportReader(folder, simulate(parse_script(SCRIPT)))
+            sidecar.write_text("{")
+            with self.assertRaises(ValueError):
+                reader.next_frame()
+            self.assertFalse(reader.frames)
+            sidecar.write_text(json.dumps(meta))
+            frame = reader.next_frame()
+            np.testing.assert_allclose(frame.times[:, 0], [0.00103, 0.003077])
+            np.testing.assert_array_equal(frame.primary[:, 1], [1, 3])
             meta["number_pulses"] = [2, 0]
             sidecar.write_text(json.dumps(meta))
             aux.write_text("0.00103\t8\t2\t0\n0.003077\t3\t4\t0\n")
