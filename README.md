@@ -26,7 +26,17 @@ Select a measuring light to see its own timestamps and voltages. Use the signal 
 
 The viewer expects at least two rows of tab-separated numbers without headers. Each measuring light occupies four columns in order (seconds, sample voltage, reference voltage, stored delta). Timestamps must increase within each light. Calibration tables, empty files and recordings with a clock reset are unsupported.
 
+## Preview an experiment
+
+Choose **Preview script…** to inspect a legacy text script. The preview expands loops, calls and variables without sending instrument commands. [See the syntax guide and compatibility limits](docs/legacy-scripts.md).
+
+```sh
+uv run idea-redux legacy/IDEASpec_05_07_2019_AK/bin/_notes.txt
+```
+
 ## Test
+
+Create a local `test-data/` folder for experiments and recordings. Git ignores files you add there.
 
 ```sh
 uv run python -m unittest discover -s tests

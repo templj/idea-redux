@@ -20,6 +20,8 @@ import pyqtgraph as pg
 
 from .demo import DURATION_S, RATE_HZ, example_signals
 from .legacy import Trace, load_traces
+from .script_preview import ScriptPreview
+from .scripting.legacy import load_script
 
 SAMPLE = "#007f79"
 REFERENCE = "#cc691b"
@@ -78,6 +80,9 @@ class MainWindow(QMainWindow):
         bar.addStretch()
         self.mode = QLabel(objectName="mode")
         bar.addWidget(self.mode)
+        self.script_button = QPushButton("Preview script…", objectName="open")
+        self.script_button.clicked.connect(self.choose_script)
+        bar.addWidget(self.script_button)
         self.open_button = QPushButton("Open .dat…", objectName="open")
         self.open_button.setShortcut(QKeySequence.StandardKey.Open)
         self.open_button.clicked.connect(self.choose_file)
@@ -154,6 +159,21 @@ class MainWindow(QMainWindow):
         footer.addWidget(self.source)
         body.addLayout(footer)
         self.reset()
+
+    def choose_script(self) -> None:
+        name, _ = QFileDialog.getOpenFileName(
+            self, "Preview legacy experiment", "", "IDEA Spec scripts (*.txt *.scr *.TXT *.SCR)"
+        )
+        if name:
+            self.preview_script(Path(name))
+
+    def preview_script(self, path: Path) -> None:
+        try:
+            plan = load_script(path)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Cannot preview script", str(exc))
+            return
+        ScriptPreview(path.name, plan, self).open()
 
     def choose_file(self) -> None:
         name, _ = QFileDialog.getOpenFileName(

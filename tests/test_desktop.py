@@ -107,3 +107,20 @@ class DesktopTests(unittest.TestCase):
         window._inspect(position)
         self.assertAlmostEqual(window.cursor.value(), 0.17)
         self.assertIn("0.17 s", window.readout.text())
+
+    def test_preview_script_preserves_measurement(self):
+        from PySide6.QtWidgets import QPlainTextEdit, QTableWidget
+        from idea_redux.script_preview import ScriptPreview
+
+        window = self.window
+        window.open_recording(ARCHIVE / "0004.dat")
+        with patch("idea_redux.window.QFileDialog.getOpenFileName", return_value=(str(ARCHIVE / "_notes.txt"), "")):
+            window.script_button.click()
+        dialog = window.findChild(ScriptPreview)
+        self.assertTrue(dialog.isVisible())
+        self.assertEqual(dialog.findChild(QTableWidget).rowCount(), 9)
+        listing = dialog.findChild(QPlainTextEdit)
+        self.assertTrue(listing.isReadOnly())
+        self.assertIn("m_intensity(0, 200, 0, 0, 0, 0)", listing.toPlainText())
+        dialog.close()
+        self.assertEqual(window.title.text(), "0004.dat")

@@ -224,6 +224,7 @@ __marimo__/
 
 # Local archives and legacy signing material
 /.private-backups/
+/test-data/
 /legacy/**/*.7z
 /legacy/**/*.pfx
 /legacy/**/.DS_Store
