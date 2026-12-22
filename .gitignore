@@ -221,3 +221,15 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local archives and legacy signing material
+/.private-backups/
+/legacy/**/*.7z
+/legacy/**/*.pfx
+/legacy/**/.DS_Store
+
+# Retain the original instrument libraries and Windows manifests.
+!/legacy/IDEASpec_05_07_2019_AK/lib/
+!/legacy/IDEASpec_05_07_2019_AK/My Project/app.manifest
+!/legacy/IDEASpec_05_07_2019_AK/bin/NEW_UbiSpec_ChrisBlaster.exe.manifest
+!/legacy/IDEASpec_05_07_2019_AK/bin/app.publish/Application Files/NEW_UbiSpec_ChrisBlaster_3_0_0_3/NEW_UbiSpec_ChrisBlaster.exe.manifest
