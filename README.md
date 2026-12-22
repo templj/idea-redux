@@ -45,3 +45,17 @@ uv run python -m unittest discover -s tests
 ## License
 
 IDEA Redux is licensed under the [MIT License](LICENSE).
+
+## Verify a sequential legacy experiment
+
+Run the accelerated timing simulation and compare it with a folder containing one primary DAT, auxiliary DAT and JSON sidecar per measurement.
+
+```sh
+uv run python -m idea_redux.verify "test-data/script.txt" "test-data/recordings"
+```
+
+The command prints JSON. It predicts trace numbering, acquisition order, light schedules and relative sample times from the script. It then repeats the timing comparison with recorded pulse widths because automatic gain depends on the instrument. Each timing match requires one start offset consistent with every timestamp after legacy single-precision rounding. The original sequential format adds relative seconds directly to a millisecond start counter.
+
+The verifier also compares recorded channels between JSON and DAT and reprocesses unsmoothed, reference-off `delta_a` from recorded voltages. When the script writes JSON before `delta_a`, only the final DAT contains the updated calculation. A successful exit covers replay and consistency checks. Inspect configured timing matches and first-to-last start times separately.
+
+This is an offline diagnostic for sequential runs. The virtual clock counts explicit waits and trace acquisition, excluding device setup, automatic gain, processing and file I/O. It does not predict optical signals or provide hardware timing guarantees. Pre-pulse and xenon timing are unsupported.
