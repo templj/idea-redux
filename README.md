@@ -78,3 +78,11 @@ This first integration supports the same sequential experiments as the verifier,
 Run `uv run python -m idea_redux.hardware` on the computer with the USB devices attached. On a Windows instrument PC with Python 3.10+ you can also copy just `src/idea_redux/hardware.py` and run `py hardware.py` without installing Redux.
 
 The report lists USB names and vendor/product IDs via Windows PowerShell, macOS ioreg or Linux sysfs. It does not open a device or verify FPGA programming, driver compatibility or channel wiring. Check the full MCC 1608 suffix and the acquisition board assignment in InstaCal. The legacy software uses board 0 for acquisition and mentions a separate 1608FS on board 1 for monochromator control. The timing board is a Digilent Nexys2 running ChrisBlaster.
+
+## Timing board helper (untested on hardware)
+
+Redux includes a first draft of a 32-bit helper that can control the ChrisBlaster timing board through its original DLL. The desktop app does not use it yet, and it has not been run on the instrument. [Read the setup, first test and safety limits](docs/timing-board.md) before connecting a board. This command tries it with a simulated board.
+
+```sh
+uv run python -m idea_redux.timing_board --simulate --triggers
+```
