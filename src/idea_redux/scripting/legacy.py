@@ -7,7 +7,7 @@ on settings chosen at runtime, including inside loops and subroutines.
 
 import re
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import ROUND_HALF_EVEN, Decimal
 from pathlib import Path
 
 from ..experiment import Experiment, Measurement, Step
@@ -41,7 +41,19 @@ def _read(path: Path) -> str:
         return data.decode("cp1252")
 
 
-def _tokens(text: str, name: str, folder: Path | None = None):
+def _comment_tail(raw: str) -> str:
+    """Return comment text the original reader would run as commands.
+
+    VB's Input() splits each line at commas before comments are removed, so a
+    comment ends at its first comma. Later pieces are live until the next quote.
+    """
+    pieces = raw.split(",")
+    first = next((i for i, piece in enumerate(pieces) if "'" in piece), len(pieces))
+    live = (piece.partition("'")[0].strip() for piece in pieces[first + 1 :])
+    return ", ".join(piece for piece in live if piece.strip("(); \t"))
+
+
+def _tokens(text: str, name: str, warnings: list[str], folder: Path | None = None):
     lines = text.splitlines()
     start = lines.index(MARKER) + 1 if MARKER in lines else 0
     depth = 0
@@ -51,6 +63,12 @@ def _tokens(text: str, name: str, folder: Path | None = None):
         line = raw.partition("'")[0].strip()
         if start and line.startswith("*****"):
             break
+        tail = _comment_tail(raw)
+        if tail:
+            warnings.append(
+                f"{source}: the original program ends this comment at its first comma and "
+                f"reads {tail[:80]!r} as commands. Redux ignores the whole comment."
+            )
         if not line:
             continue
         include = re.fullmatch(r"(?:>\s*(.+)|include\((.+)\))", line, re.I)
@@ -70,7 +88,7 @@ def _tokens(text: str, name: str, folder: Path | None = None):
                 content = _read(target)
             except OSError as exc:
                 raise ScriptError(f"{source}: cannot read {relative}") from exc
-            yield from _tokens(content, relative)
+            yield from _tokens(content, relative, warnings)
             continue
 
         for char in line:
@@ -93,15 +111,17 @@ def _tokens(text: str, name: str, folder: Path | None = None):
 
 def load_script(path: Path) -> Experiment:
     """Read a script, allowing one level of local includes."""
-    return _compile(_tokens(_read(path), path.name, path.resolve().parent))
+    warnings = []
+    return _compile(_tokens(_read(path), path.name, warnings, path.resolve().parent), warnings)
 
 
 def parse_script(text: str) -> Experiment:
     """Parse standalone source in memory without opening any files."""
-    return _compile(_tokens(text, "script"))
+    warnings = []
+    return _compile(_tokens(text, "script", warnings), warnings)
 
 
-def _compile(tokens) -> Experiment:
+def _compile(tokens, warnings: list[str]) -> Experiment:
     fields = []
     for token in tokens:
         if len(fields) >= MAX_FIELDS:
@@ -111,7 +131,7 @@ def _compile(tokens) -> Experiment:
         fields.append(token)
     if not fields:
         raise ScriptError("No script commands found")
-    return _Reader(fields).compile()
+    return _Reader(fields, warnings).compile()
 
 
 def _number(value: str) -> Decimal:
@@ -121,9 +141,14 @@ def _number(value: str) -> Decimal:
 
 
 def _integer(value: str, minimum: int = 0) -> int:
-    if not value.isdecimal() or int(value) < minimum:
+    # Script arithmetic can yield whole numbers such as 75.0.
+    try:
+        number = _number(value)
+    except ValueError:
+        number = None
+    if number is None or number != int(number) or number < minimum:
         raise ValueError(f"expected an integer of at least {minimum}, got {value!r}")
-    return int(value)
+    return int(number)
 
 
 def _seconds(value: str) -> Decimal:
@@ -193,6 +218,14 @@ _LIGHT_FIELDS = set(
     m_reference_gain
 """.split()
 )
+# VB stores these in Short or Integer variables.
+_WHOLE = set(
+    """
+    number_protocols number_traces current_protocol current_trace trace_protocol
+    m_number_loops m_number_measuring_lights baseline_start baseline_end in_channel
+    ref_channel_number m_take_data m_far_red m_intensity m_measuring_light m_pulse_set
+""".split()
+)
 _INTERVALS = {"m_measuring_interval", "l_measuring_interval"}
 _TIMES = _INTERVALS | {
     "measuring_pulse_duration",
@@ -205,7 +238,7 @@ _TIMES = _INTERVALS | {
 
 
 class _Reader:
-    def __init__(self, tokens: list[Token]):
+    def __init__(self, tokens: list[Token], warnings: list[str]):
         self.tokens = tokens
         self.pos = 0
         self.labels = {}
@@ -225,7 +258,8 @@ class _Reader:
         self.protocol = self.trace = 1
         self.protocol_count = self.trace_count = None
         self.remaining = MAX_FIELDS
-        self.warnings = []
+        self.warnings = warnings
+        self.hazards = []
 
     def _pop(self) -> str:
         if self.pos == len(self.tokens):
@@ -265,6 +299,18 @@ class _Reader:
             raise ValueError(f"undefined array element {key} at index {index}")
         return self.arrays[key][index - 1]
 
+    def _rounded(self, value: str, source: str, minimum: int | None = 0) -> str:
+        """Round to a whole number as VB does when storing Val() in a Short."""
+        number = _number(value)
+        whole = int(number.to_integral_value(ROUND_HALF_EVEN))
+        if minimum is not None and whole < minimum:
+            raise ValueError(f"expected an integer of at least {minimum}, got {value!r}")
+        if whole != number:
+            self.warnings.append(
+                f"{source}: {value} is rounded to {whole}, as in the original program."
+            )
+        return str(whole)
+
     def _array(self, name: str):
         key = _integer(self._value())
         if name == "v_array":
@@ -281,7 +327,7 @@ class _Reader:
         else:
             self.indices[key] += 1 if name == "inc_array" else -1
 
-    def _assign(self, name: str):
+    def _assign(self, name: str, source: str):
         if name not in self.variables:
             raise ValueError(f"undeclared variable {name}")
         index = _integer(self._value())
@@ -291,6 +337,12 @@ class _Reader:
         if op == "+":
             value = previous + value
         elif op in ("--", "-"):
+            if op == "--" and value:
+                # The original reader leaves the second minus on the value.
+                self.warnings.append(
+                    f"{source}: the original program does not subtract with '--'. A plain "
+                    f"number is added instead. Redux subtracts {value.normalize():f}."
+                )
             value = previous - value
         elif op == "*":
             value = previous * value
@@ -302,7 +354,7 @@ class _Reader:
             raise ValueError(f"unsupported variable operator {op}")
         if abs(value.adjusted()) > 99:
             raise ValueError("variable outside supported numeric range")
-        self.variables[name][index] = format(value, "f")
+        self.variables[name][index] = format(value.normalize(), "f")
 
     def compile(self) -> Experiment:
         steps = []
@@ -317,7 +369,12 @@ class _Reader:
                     break
                 if name == "lb":
                     loop_id = _integer(self._value())
-                    count = _integer(self._value(), 1)
+                    count = _integer(self._value())
+                    if not count:
+                        self.warnings.append(
+                            f"{token.source}: lb({loop_id}, 0) runs its contents once, "
+                            "as in the original program."
+                        )
                     self.loops.append((loop_id, count, self.pos, len(self.calls)))
                 elif name == "le":
                     loop_id = _integer(self._value())
@@ -350,7 +407,7 @@ class _Reader:
                 elif name.startswith("!"):
                     self.variables[name[1:]] = {}
                 elif name.startswith("#"):
-                    self._assign(name[1:])
+                    self._assign(name[1:], token.source)
                 else:
                     steps.append(self._step(name, token.source))
             except ValueError as exc:
@@ -361,7 +418,7 @@ class _Reader:
             raise ScriptError(f"{token.source}: missing le({self.loops[-1][0]})")
         if self.calls:
             raise ScriptError(f"{token.source}: missing return")
-        return Experiment(tuple(steps), tuple(dict.fromkeys(self.warnings)))
+        return Experiment(tuple(steps), tuple(dict.fromkeys(self.hazards + self.warnings)))
 
     def _step(self, name: str, source: str) -> Step:
         protocol = self.protocols.setdefault(self.protocol, {})
@@ -385,6 +442,10 @@ class _Reader:
             raise ValueError("unknown command or extra argument")
 
         args = tuple(self._argument(name) for _ in range(count))
+        if name in _WHOLE:
+            args = tuple(self._rounded(value, source) for value in args)
+        elif name in {"intensity", "far_red"}:
+            args = tuple(self._rounded(value, source, None) for value in args)
         measurement = None
         wait = Decimal(0)
         if name == "number_protocols":
@@ -420,49 +481,50 @@ class _Reader:
             trace[name] = args[0]
         elif name == "wait":
             wait = _seconds(args[0])
+            # VB reads the leading number, ignores any unit and rounds to a Long.
+            number = _number(args[0].rstrip("smun"))
+            original = number.to_integral_value(ROUND_HALF_EVEN)
+            if original != wait:
+                self.warnings.append(
+                    f"{source}: the original program waits {original:f} s for "
+                    f"wait({args[0]}). Redux reads it as {wait.normalize():f} s."
+                )
         elif name in {
-            "intensity",
-            "far_red",
             "stir",
             "f_shutter",
             "set_temperature",
             "set_external_par",
         }:
             _number(args[0])
-        elif name in {"baseline_start", "baseline_end", "in_channel", "ref_channel_number"}:
-            _integer(args[0])
         elif name in ("m_number_loops", "m_number_measuring_lights"):
             limit = 100 if name == "m_number_loops" else MAX_LIGHTS
             if _integer(args[0], 1) > limit:
                 raise ValueError(f"maximum is {limit}")
             if name == "m_number_loops":
-                protocol.pop("m_take_data", None)
+                loops = int(args[0])
+                # VB enables acquisition for the active loops only.
+                previous = protocol.get("m_take_data", ())
+                protocol["m_take_data"] = ("1",) * loops + previous[loops:]
             protocol[name] = args
         elif name in _LOOP_FIELDS | _LIGHT_FIELDS | _INTERVALS:
             for value in args:
                 if name in _TIMES:
                     seconds = _seconds(value)
                     if name == "measuring_pulse_duration" and seconds > Decimal("0.0004"):
-                        self.warnings.append(
+                        self.hazards.append(
                             f"{source}: {value} exceeds the legacy 400 µs pulse warning threshold."
                         )
-                elif name in {
-                    "m_take_data",
-                    "m_far_red",
-                    "m_intensity",
-                    "m_measuring_light",
-                    "m_pulse_set",
-                }:
-                    _integer(value)
                 elif name != "m_measuring_light_names":
                     _number(value)
-            if name == "measuring_pulse_duration":
-                # VB initializes all light slots, then writes only the active ones.
-                # A later change in light count can expose defaults or earlier widths.
-                previous = protocol.get(name, DEFAULT_PULSE_WIDTHS)
-                protocol[name] = args + previous[lights:]
+            # VB keeps one slot per loop and light, and writes only the active ones.
+            # Lowering a count hides later slots and raising it exposes them again.
+            if name in _INTERVALS:
+                slots = protocol.setdefault("intervals", {})
+                for index, value in enumerate(args):
+                    slots[divmod(index, lights)] = value
             else:
-                protocol["intervals" if name in _INTERVALS else name] = args
+                default = DEFAULT_PULSE_WIDTHS if name == "measuring_pulse_duration" else ()
+                protocol[name] = args + protocol.get(name, default)[count:]
         elif name in ("m_trace", "m_trace_r"):
             measurement = self._measurement(protocol, trace, loops, lights)
         return Step(source, name, args, measurement, wait)
@@ -478,9 +540,16 @@ class _Reader:
             values = protocol.get(key)
             if values is None and default is not None:
                 return (default,) * size
-            if not values or len(values) != size:
+            if not values or len(values) < size:
                 raise ValueError(f"expected {size} values for {key}")
-            return values
+            return values[:size]
+
+        def intervals():
+            slots = protocol.get("intervals", {})
+            keys = [(loop, light) for loop in range(loops) for light in range(lights)]
+            if not all(key in slots for key in keys):
+                raise ValueError(f"expected {len(keys)} values for intervals")
+            return [slots[key] for key in keys]
 
         widths = protocol.get("measuring_pulse_duration", DEFAULT_PULSE_WIDTHS)
         return Measurement(
@@ -488,7 +557,7 @@ class _Reader:
             trace=self.trace,
             lights=tuple(map(int, field("m_measuring_light", lights))),
             pulse_widths_s=tuple(map(_seconds, widths[:lights])),
-            intervals_s=tuple(map(_seconds, field("intervals", loops * lights))),
+            intervals_s=tuple(map(_seconds, intervals())),
             pulse_counts=tuple(map(int, field("m_pulse_set", loops))),
             intensities=tuple(map(int, field("m_intensity", loops, "0"))),
             take_data=tuple(int(v) > 0 for v in field("m_take_data", loops, "1")),

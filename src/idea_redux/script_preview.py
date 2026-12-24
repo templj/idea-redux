@@ -53,7 +53,10 @@ class ScriptPreview(QDialog):
             QLabel("Preview only. No commands are sent and no data files are written.")
         )
         if plan.warnings:
-            warning = QLabel(plan.warnings[0])
+            message = plan.warnings[0]
+            if len(plan.warnings) > 1:
+                message += f"\n{len(plan.warnings) - 1} more under Expanded steps."
+            warning = QLabel(message)
             warning.setTextFormat(Qt.TextFormat.PlainText)
             warning.setWordWrap(True)
             warning.setStyleSheet("color: #994500; font-weight: 600;")

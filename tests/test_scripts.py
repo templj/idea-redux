@@ -121,6 +121,81 @@ class ScriptTests(TestCase):
         with self.assertRaisesRegex(ScriptError, "missing argument"):
             parse_script("m_number_measuring_lights(2); measuring_pulse_duration(25u)")
 
+    def test_decimal_arithmetic_in_whole_number_settings(self):
+        plan = parse_script("""
+            !lt
+            #lt(1)=50
+            #lt(1)*1.5
+            m_number_loops(3); m_intensity(@lt(1), 2.5, 3.5)
+            #lt(1)=2
+            #lt(1)*1.0
+            lb(1,@lt(1)); intensity(@lt(1)); le(1)
+        """)
+        self.assertEqual(plan.steps[1].arguments, ("75", "2", "4"))
+        self.assertEqual([s.arguments for s in plan.steps[2:]], [("2",)] * 2)
+        self.assertEqual(len(plan.warnings), 2)
+        self.assertIn("2.5 is rounded to 2", plan.warnings[0])
+
+    def test_lowering_counts_keeps_loop_and_light_slots(self):
+        plan = parse_script("""
+            m_number_loops(3); m_number_measuring_lights(2)
+            m_measuring_light(5,6); m_pulse_set(1,2,3); m_intensity(10,20,30)
+            m_take_data(0,0,0)
+            l_measuring_interval(1m,2m, 3m,4m, 5m,6m)
+            m_number_loops(2); m_number_measuring_lights(1); m_trace
+            m_pulse_set(7,8)
+            m_number_loops(3); m_number_measuring_lights(2); m_trace
+        """)
+        low, high = plan.measurements
+        self.assertEqual(low.lights, (5,))
+        self.assertEqual(low.pulse_counts, (1, 2))
+        self.assertEqual(low.intensities, (10, 20))
+        self.assertEqual(low.take_data, (True, True))
+        self.assertEqual([t * 1000 for t in low.intervals_s], [1, 3])
+        self.assertEqual(high.pulse_counts, (7, 8, 3))
+        self.assertEqual([t * 1000 for t in high.intervals_s], [1, 2, 3, 4, 5, 6])
+        with self.assertRaisesRegex(ScriptError, "expected 2 values for m_pulse_set"):
+            parse_script("""
+                m_number_loops(1); m_measuring_light(1); m_pulse_set(1)
+                l_measuring_interval(1m); m_number_loops(2)
+                l_measuring_interval(1m,1m); m_trace
+            """)
+
+    def test_wait_differences(self):
+        for value, original in [("500m", 500), ("0.4", 0), ("2.5", 2), ("1.6", 2), (".5s", 0)]:
+            with self.subTest(value=value):
+                (warning,) = parse_script(f"wait({value})").warnings
+                self.assertIn(f"original program waits {original} s", warning)
+        for value in ("250", "3s", "2.0", "0"):
+            self.assertFalse(parse_script(f"wait({value})").warnings)
+        self.assertEqual(parse_script("wait(500m)").wait_seconds, Decimal(".5"))
+
+    def test_subtraction_difference(self):
+        plan = parse_script("!x; #x(1)=100\nlb(1,2)\n#x(1)--20\nintensity(@x(1))\nle(1)")
+        self.assertEqual([s.arguments for s in plan.steps], [("80",), ("60",)])
+        (warning,) = plan.warnings
+        self.assertRegex(warning, "script:3: .*added instead.*subtracts 20")
+        # Parentheses split a single minus correctly in both readers.
+        self.assertFalse(parse_script("!x; #x(1)=100\n#x(1)-(20)").warnings)
+
+    def test_comment_difference(self):
+        plan = parse_script("wait(2) ' settle, wait(60), dark\n' plain comment\nm_number_loops(2)")
+        self.assertEqual(plan.wait_seconds, 2)
+        (warning,) = plan.warnings
+        self.assertIn("script:1: ", warning)
+        self.assertIn("'wait(60), dark'", warning)
+        self.assertFalse(parse_script("m_number_loops(2)\nm_intensity(0,1) ' pulse\n' a,\n' b, ' c").warnings)
+
+    def test_zero_loop_runs_once(self):
+        plan = parse_script("lb(1,0); wait(4); le(1)")
+        self.assertEqual(plan.wait_seconds, 4)
+        self.assertIn("runs its contents once", plan.warnings[0])
+
+    def test_pulse_hazard_is_first_warning(self):
+        plan = parse_script("wait(500m); measuring_pulse_duration(1m)")
+        self.assertIn("400 µs", plan.warnings[0])
+        self.assertEqual(len(plan.warnings), 2)
+
     def test_local_include(self):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "demo.scr"
